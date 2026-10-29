@@ -82,3 +82,24 @@ If you want to use the freetype style antialiaser, 'go get' or clone into your w
 
 * github.com/srwiley/scanFT 
 
+
+### Bounded scanline drawing
+
+`ScannerGV` buffers flattened device-space line edges until `Draw`, then resets
+and rasterizes only the vertical band touched by the path. Horizontal coordinates
+and canvas width remain unchanged, avoiding changes to vector's horizontal
+clipping and coverage accumulation. Gradients and clipping retain their source
+origin. RGBA and Alpha destinations use this optimization; generic destinations
+retain full-canvas drawing to preserve color-conversion rounding behavior.
+
+The scanner retains edge and raster storage for reuse. Memory now includes a
+buffer proportional to the largest flattened path, in addition to raster buffers.
+Tall, narrow canvases retain vector's original fixed/floating-point arithmetic
+selection even when the drawn band is short. This change does not add SVG feature
+support or change winding-rule support.
+
+`TestScanBand*` compares against the previous full-canvas implementation, including
+nonzero image origins, transparent colors, color functions, clip rectangles,
+multiple subpaths, off-canvas geometry, dashed cubic strokes and resize/reuse.
+Run `go test -run '^$' -bench BenchmarkScannerSmallPath -benchmem` to compare the
+scanners on a small path in a 1320×798 image.

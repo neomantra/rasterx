@@ -34,7 +34,9 @@ type (
 
 	// ScannerGV uses the google vector rasterizer
 	ScannerGV struct {
-		r vector.Rasterizer
+		r             vector.Rasterizer
+		width, height int
+		edges         []scanEdge
 		//a, first fixed.Point26_6
 		Dest                   draw.Image
 		Targ                   image.Rectangle
@@ -121,49 +123,94 @@ func (s *ScannerGV) set(a fixed.Point26_6) {
 	}
 }
 
+// scanEdge retains device-space lines until Draw knows the path's vertical
+// extent. Curves have already been flattened by the rasterx filler/stroker.
+type scanEdge struct {
+	point fixed.Point26_6
+	start bool
+}
+
 // Start starts a new path at the given point.
 func (s *ScannerGV) Start(a fixed.Point26_6) {
 	s.set(a)
-	s.r.MoveTo(float32(a.X)/64, float32(a.Y)/64)
+	s.edges = append(s.edges, scanEdge{point: a, start: true})
 }
 
 // Line adds a linear segment to the current curve.
 func (s *ScannerGV) Line(b fixed.Point26_6) {
 	s.set(b)
-	s.r.LineTo(float32(b.X)/64, float32(b.Y)/64)
+	s.edges = append(s.edges, scanEdge{point: b})
 }
 
-// Draw renders the accumulate scan to the desination
+// Draw rasterizes only the scanline band touched by the path. Keeping the
+// original X coordinates/width preserves vector's horizontal clipping and
+// accumulation, including paths that cross the image's left or right edge.
+// Y is translated by an integer number of pixels; source coordinates follow
+// that translation so gradients, patterns and SetClip retain their origin.
 func (s *ScannerGV) Draw() {
-	// This draws the entire bounds of the image, because
-	// at this point the alpha mask does not shift with the
-	// placement of the target rectangle in the vector rasterizer
-	s.r.Draw(s.Dest, s.Dest.Bounds(), s.Source, s.Offset)
-
-	// Remove the line above and uncomment the lines below if you
-	// are using a version of the vector rasterizer that shifts the alpha
-	// mask with the placement of the target
-
-	//	s.Targ.Min.X = int(s.minX >> 6)
-	//	s.Targ.Min.Y = int(s.minY >> 6)
-	//	s.Targ.Max.X = int(s.maxX>>6) + 1
-	//	s.Targ.Max.Y = int(s.maxY>>6) + 1
-	//	s.Targ = s.Targ.Intersect(s.Dest.Bounds())  // This check should be done by the rasterizer?
-	//	s.r.Draw(s.Dest, s.Targ, s.Source, s.Offset)
+	if s.width <= 0 || s.height <= 0 {
+		return
+	}
+	top := int(s.minY>>6) - 1
+	bottom := int((int64(s.maxY)+63)>>6) + 1
+	if top < 0 {
+		top = 0
+	}
+	if bottom > s.height {
+		bottom = s.height
+	}
+	// Generic destinations such as NRGBA round-trip premultiplied colors
+	// even at zero mask coverage. Preserve their existing full-image writes;
+	// skipping untouched rows can otherwise change rounding of prior pixels.
+	_, rgba := s.Dest.(*image.RGBA)
+	_, alpha := s.Dest.(*image.Alpha)
+	if !rgba && !alpha {
+		top, bottom = 0, s.height
+	} else if len(s.edges) == 0 {
+		return
+	}
+	if bottom <= top {
+		return
+	}
+	bandHeight := bottom - top
+	rasterHeight := bandHeight
+	// vector selects floating point arithmetic above 512 pixels on either
+	// axis. Preserve the original mode for tall, narrow images as well as
+	// wide ones, otherwise cropping could change antialiased edge coverage.
+	if s.width <= 512 && s.height > 512 && rasterHeight <= 512 {
+		rasterHeight = 513
+	}
+	s.r.Reset(s.width, rasterHeight)
+	for _, edge := range s.edges {
+		x := float32(edge.point.X) / 64
+		y := float32(int64(edge.point.Y)-int64(top)*64) / 64
+		if edge.start {
+			s.r.MoveTo(x, y)
+		} else {
+			s.r.LineTo(x, y)
+		}
+	}
+	rect := s.Dest.Bounds()
+	rect.Min.Y += top
+	rect.Max.Y = rect.Min.Y + bandHeight
+	rect = rect.Intersect(s.Dest.Bounds())
+	if rect.Empty() {
+		return
+	}
+	s.r.Draw(s.Dest, rect, s.Source, s.Offset.Add(image.Pt(0, top)))
 }
 
-// Clear cancels any previous accumulated scans
+// Clear cancels any previous path while retaining storage for the next one.
 func (s *ScannerGV) Clear() {
-	p := s.r.Size()
-	s.r.Reset(p.X, p.Y)
+	s.edges = s.edges[:0]
 	const mxfi = fixed.Int26_6(math.MaxInt32)
 	s.minX, s.minY, s.maxX, s.maxY = mxfi, mxfi, -mxfi, -mxfi
 }
 
-// SetBounds sets the maximum width and height of the rasterized image and
-// calls Clear. The width and height are in pixels, not fixed.Int26_6 units.
+// SetBounds sets the maximum width and height and clears the current path.
 func (s *ScannerGV) SetBounds(width, height int) {
-	s.r.Reset(width, height)
+	s.width, s.height = width, height
+	s.Clear()
 }
 
 // NewScannerGV creates a new Scanner with the given bounds.
