@@ -37,6 +37,8 @@ type (
 		r             vector.Rasterizer
 		width, height int
 		edges         []scanEdge
+		contourStart  fixed.Point26_6
+		openContour   bool
 		//a, first fixed.Point26_6
 		Dest                   draw.Image
 		Targ                   image.Rectangle
@@ -132,6 +134,10 @@ type scanEdge struct {
 
 // Start starts a new path at the given point.
 func (s *ScannerGV) Start(a fixed.Point26_6) {
+	if len(s.edges) != 0 && s.edges[len(s.edges)-1].point != s.contourStart {
+		s.openContour = true
+	}
+	s.contourStart = a
 	s.set(a)
 	s.edges = append(s.edges, scanEdge{point: a, start: true})
 }
@@ -143,14 +149,17 @@ func (s *ScannerGV) Line(b fixed.Point26_6) {
 }
 
 // Draw rasterizes only the scanline band touched by the path. Keeping the
-// original X coordinates/width preserves vector's horizontal clipping and
-// accumulation, including paths that cross the image's left or right edge.
+// original X coordinates preserves antialiasing. Closed, in-bounds paths trim
+// empty columns to their right; open/off-canvas paths retain the original width
+// to preserve vector's clipping and overflow behavior.
 // Y is translated by an integer number of pixels; source coordinates follow
 // that translation so gradients, patterns and SetClip retain their origin.
 func (s *ScannerGV) Draw() {
 	if s.width <= 0 || s.height <= 0 {
 		return
 	}
+	// Only closed contours are eligible for horizontal trimming.
+	closed := !s.openContour && len(s.edges) > 0 && s.edges[len(s.edges)-1].point == s.contourStart
 	top := int(s.minY>>6) - 1
 	bottom := int((int64(s.maxY)+63)>>6) + 1
 	if top < 0 {
@@ -172,6 +181,22 @@ func (s *ScannerGV) Draw() {
 	if bottom <= top {
 		return
 	}
+	right := int((int64(s.maxX)+63)>>6) + 1
+	if right > s.width {
+		right = s.width
+	}
+	// Preserve upstream clipping/overflow behavior for off-canvas paths.
+	if !closed || (!rgba && !alpha) || s.minX < 0 || s.minY < 0 || int64(s.maxX) > int64(s.width)*64 || int64(s.maxY) > int64(s.height)*64 {
+		right = s.width
+	}
+	if right <= 0 {
+		return
+	}
+	bandWidth := right
+	rasterWidth := bandWidth
+	if s.width > 512 && rasterWidth <= 512 {
+		rasterWidth = 513
+	}
 	bandHeight := bottom - top
 	rasterHeight := bandHeight
 	// vector selects floating point arithmetic above 512 pixels on either
@@ -180,7 +205,7 @@ func (s *ScannerGV) Draw() {
 	if s.width <= 512 && s.height > 512 && rasterHeight <= 512 {
 		rasterHeight = 513
 	}
-	s.r.Reset(s.width, rasterHeight)
+	s.r.Reset(rasterWidth, rasterHeight)
 	for _, edge := range s.edges {
 		x := float32(edge.point.X) / 64
 		y := float32(int64(edge.point.Y)-int64(top)*64) / 64
@@ -191,6 +216,7 @@ func (s *ScannerGV) Draw() {
 		}
 	}
 	rect := s.Dest.Bounds()
+	rect.Max.X = rect.Min.X + bandWidth
 	rect.Min.Y += top
 	rect.Max.Y = rect.Min.Y + bandHeight
 	rect = rect.Intersect(s.Dest.Bounds())
@@ -203,6 +229,8 @@ func (s *ScannerGV) Draw() {
 // Clear cancels any previous path while retaining storage for the next one.
 func (s *ScannerGV) Clear() {
 	s.edges = s.edges[:0]
+	s.openContour = false
+	s.contourStart = fixed.Point26_6{}
 	const mxfi = fixed.Int26_6(math.MaxInt32)
 	s.minX, s.minY, s.maxX, s.maxY = mxfi, mxfi, -mxfi, -mxfi
 }

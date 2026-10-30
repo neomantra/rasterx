@@ -213,3 +213,28 @@ func BenchmarkScannerSmallPath(b *testing.B) {
 		})
 	}
 }
+
+// Open contours can leave coverage extending beyond their geometric bounds.
+func TestScanBandOpenContours(t *testing.T) {
+	for _, w := range []int{240, 1320} {
+		got, want := image.NewRGBA(image.Rect(0, 0, w, 180)), image.NewRGBA(image.Rect(0, 0, w, 180))
+		a, z := NewScannerGV(w, 180, got, got.Bounds()), newFullScanner(w, 180, want)
+		for _, scanner := range []Scanner{a, z} {
+			scanner.SetColor(color.NRGBA{R: 200, G: 80, B: 20, A: 130})
+			scanner.Start(fixed.P(20, 20))
+			scanner.Line(fixed.P(60, 90))
+			scanner.Start(fixed.P(80, 30))
+			scanner.Line(fixed.P(90, 60))
+			scanner.Line(fixed.P(80, 30))
+			scanner.Draw()
+		}
+		// The existing scanner limits work to the vertical path band. Within
+		// that band, an open contour must retain coverage to the right edge.
+		for y := 19; y < 91; y++ {
+			start, end := got.PixOffset(0, y), got.PixOffset(w-1, y)+4
+			if !bytes.Equal(got.Pix[start:end], want.Pix[start:end]) {
+				t.Fatalf("open contour mismatch at width %d row %d", w, y)
+			}
+		}
+	}
+}

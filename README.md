@@ -86,9 +86,10 @@ If you want to use the freetype style antialiaser, 'go get' or clone into your w
 ### Bounded scanline drawing
 
 `ScannerGV` buffers flattened device-space line edges until `Draw`, then resets
-and rasterizes only the vertical band touched by the path. Horizontal coordinates
-and canvas width remain unchanged, avoiding changes to vector's horizontal
-clipping and coverage accumulation. Gradients and clipping retain their source
+and rasterizes only the vertical band touched by the path. Closed, in-bounds paths also
+trim unused columns to their right. Horizontal coordinates remain unchanged:
+translating them would alter floating-point antialiasing. Open contours and off-canvas paths keep
+the original width to preserve vector's clipping and overflow behavior. Gradients and clipping retain their source
 origin. RGBA and Alpha destinations use this optimization; generic destinations
 retain full-canvas drawing to preserve color-conversion rounding behavior.
 
@@ -103,3 +104,20 @@ nonzero image origins, transparent colors, color functions, clip rectangles,
 multiple subpaths, off-canvas geometry, dashed cubic strokes and resize/reuse.
 Run `go test -run '^$' -bench BenchmarkScannerSmallPath -benchmem` to compare the
 scanners on a small path in a 1320×798 image.
+
+The horizontal bound reduced warm, draw-only times for the ntcharts SVG fixtures
+at 1320×798 on an Apple M5 Max (median of three runs; baseline 2 seconds per run, final 1 second per run):
+
+| Fixture | Vertical band only | With right bound |
+| --- | ---: | ---: |
+| Line | 14.96 ms | 15.26 ms |
+| Ordinary scatter | 127.32 ms | 92.59 ms |
+
+The draw benchmark excludes SVG parsing, JavaScript, and terminal encoding.
+All 28 chart/probe PNGs were byte-identical against the vertical-band version,
+using the same current fonts and SVG parser on both sides. Allocation counts
+were unchanged. Paths near the right edge or covering the canvas gain less;
+this remains a general scanner optimization with no chart-specific behavior.
+Open contours retain the previous vertical-band behavior, and receive no new
+horizontal crop. Many strokes consist of multiple open contour pieces, so this
+conservative guard leaves their drawing time essentially unchanged.
