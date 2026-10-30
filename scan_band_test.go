@@ -238,3 +238,68 @@ func TestScanBandOpenContours(t *testing.T) {
 		}
 	}
 }
+
+func TestClosedContourPieces(t *testing.T) {
+	a, b, c := fixed.P(10, 20), fixed.P(60, 30), fixed.P(40, 80)
+	edge := func(p fixed.Point26_6) scanEdge { return scanEdge{point: p} }
+	start := func(p fixed.Point26_6) scanEdge { return scanEdge{point: p, start: true} }
+	for _, tc := range []struct {
+		name   string
+		edges  []scanEdge
+		closed bool
+	}{
+		{"empty", nil, false},
+		{"closed", []scanEdge{start(a), edge(b), edge(c), edge(a)}, true},
+		{"split", []scanEdge{start(a), edge(b), start(c), edge(a), start(b), edge(c)}, true},
+		{"reversed piece", []scanEdge{start(a), edge(b), start(a), edge(c), start(b), edge(c)}, false},
+		{"open", []scanEdge{start(a), edge(b), start(b), edge(c)}, false},
+		{"one unit gap", []scanEdge{start(a), edge(b), start(b), edge(fixed.Point26_6{X: a.X + 1, Y: a.Y})}, false},
+		{"multiple loops", []scanEdge{start(a), edge(b), start(b), edge(a), start(c), edge(c)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := closedContourPieces(tc.edges); got != tc.closed {
+				t.Fatalf("closed=%v want %v", got, tc.closed)
+			}
+		})
+	}
+	// The bound limits work even for many disjoint, unfinished pieces.
+	var many []scanEdge
+	for i := 0; i < 20; i++ {
+		many = append(many, start(fixed.P(i*2, 0)), edge(fixed.P(i*2+1, 0)))
+	}
+	if closedContourPieces(many) {
+		t.Fatal("unmatched endpoints accepted")
+	}
+	// Even a closed collection can exceed the scratch bound; decline safely.
+	for i := 0; i < 20; i++ {
+		many = append(many, start(fixed.P(i*2+1, 0)), edge(fixed.P(i*2, 0)))
+	}
+	if closedContourPieces(many) {
+		t.Fatal("scratch limit must conservatively decline optimization")
+	}
+
+}
+
+func TestScanSplitContoursMatchesFullCanvas(t *testing.T) {
+	for _, w := range []int{240, 513, 1320} {
+		for _, origin := range []image.Point{{}, {17, 23}} {
+			bounds := image.Rectangle{Min: origin, Max: origin.Add(image.Pt(w, 180))}
+			got, want := image.NewRGBA(bounds), image.NewRGBA(bounds)
+			for _, scanner := range []Scanner{NewScannerGV(w, 180, got, bounds), newFullScanner(w, 180, want)} {
+				scanner.SetColor(color.NRGBA{R: 180, G: 90, B: 30, A: 130})
+				a, b, c := fixed.Point26_6{X: 651, Y: 1291}, fixed.Point26_6{X: 3839, Y: 1937}, fixed.Point26_6{X: 2573, Y: 5101}
+				// Unordered directed pieces still form the same closed triangle.
+				scanner.Start(a)
+				scanner.Line(b)
+				scanner.Start(c)
+				scanner.Line(a)
+				scanner.Start(b)
+				scanner.Line(c)
+				scanner.Draw()
+			}
+			if !bytes.Equal(got.Pix, want.Pix) {
+				t.Fatalf("split contours differ at width %d origin %v", w, origin)
+			}
+		}
+	}
+}

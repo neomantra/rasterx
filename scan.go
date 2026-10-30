@@ -158,8 +158,11 @@ func (s *ScannerGV) Draw() {
 	if s.width <= 0 || s.height <= 0 {
 		return
 	}
-	// Only closed contours are eligible for horizontal trimming.
+	// A stroke may assemble a closed boundary from separate contour pieces.
 	closed := !s.openContour && len(s.edges) > 0 && s.edges[len(s.edges)-1].point == s.contourStart
+	if !closed {
+		closed = closedContourPieces(s.edges)
+	}
 	top := int(s.minY>>6) - 1
 	bottom := int((int64(s.maxY)+63)>>6) + 1
 	if top < 0 {
@@ -253,4 +256,61 @@ func NewScannerGV(width, height int, dest draw.Image,
 	s.Source = &s.clipImage.ColorFuncImage.Uniform
 	s.Offset = image.Point{0, 0}
 	return s
+}
+
+// closedContourPieces recognizes directed, closed boundaries split across MoveTo
+// operations (as produced by the stroker). Exact endpoint balances suffice: each
+// incoming edge must have a matching outgoing edge. Do not reorder the edges;
+// vector must accumulate coverage in the original order to preserve pixels.
+// A bounded stack table avoids allocations and pathological endpoint growth.
+// If more than 16 distinct unmatched endpoints are needed at once, decline the
+// optimization and retain the original raster width.
+func closedContourPieces(edges []scanEdge) bool {
+	if len(edges) == 0 || !edges[0].start {
+		return false
+	}
+	var endpoints [16]struct {
+		point   fixed.Point26_6
+		balance int
+	}
+	add := func(point fixed.Point26_6, delta int) bool {
+		free := -1
+		for i := range endpoints {
+			entry := &endpoints[i]
+			if entry.balance == 0 {
+				if free < 0 {
+					free = i
+				}
+				continue
+			}
+			if entry.point == point {
+				entry.balance += delta
+				return true
+			}
+		}
+		if free < 0 {
+			return false
+		}
+		endpoints[free].point, endpoints[free].balance = point, delta
+		return true
+	}
+	first, last := edges[0].point, edges[0].point
+	for _, edge := range edges[1:] {
+		if edge.start {
+			if first != last && (!add(first, 1) || !add(last, -1)) {
+				return false
+			}
+			first = edge.point
+		}
+		last = edge.point
+	}
+	if first != last && (!add(first, 1) || !add(last, -1)) {
+		return false
+	}
+	for _, entry := range endpoints {
+		if entry.balance != 0 {
+			return false
+		}
+	}
+	return true
 }
