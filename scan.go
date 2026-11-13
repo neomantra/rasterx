@@ -36,6 +36,7 @@ type (
 	ScannerGV struct {
 		r             vector.Rasterizer
 		width, height int
+		evenOdd       bool
 		edges         []scanEdge
 		contourStart  fixed.Point26_6
 		openContour   bool
@@ -73,7 +74,7 @@ func (c *ClipImage) At(x, y int) color.Color {
 
 // SetWinding set the winding rule for the scanner
 func (s *ScannerGV) SetWinding(useNonZeroWinding bool) {
-	// no-op as scanner gv does not support even-odd winding
+	s.evenOdd = !useNonZeroWinding
 }
 
 // SetColor set the color type for the scanner
@@ -155,6 +156,10 @@ func (s *ScannerGV) Line(b fixed.Point26_6) {
 // Y is translated by an integer number of pixels; source coordinates follow
 // that translation so gradients, patterns and SetClip retain their origin.
 func (s *ScannerGV) Draw() {
+	if s.evenOdd {
+		s.drawEvenOdd()
+		return
+	}
 	if s.width <= 0 || s.height <= 0 {
 		return
 	}
