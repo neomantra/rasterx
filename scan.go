@@ -34,7 +34,8 @@ type (
 
 	// ScannerGV uses the google vector rasterizer
 	ScannerGV struct {
-		r vector.Rasterizer
+		r       vector.Rasterizer
+		evenOdd bool
 		//a, first fixed.Point26_6
 		Dest                   draw.Image
 		Targ                   image.Rectangle
@@ -77,7 +78,7 @@ func (c *ClipImage) At(x, y int) color.Color {
 
 // SetWinding set the winding rule for the scanner
 func (s *ScannerGV) SetWinding(useNonZeroWinding bool) {
-	// no-op as scanner gv does not support even-odd winding
+	s.evenOdd = !useNonZeroWinding
 }
 
 // SetColor set the color type for the scanner
@@ -144,6 +145,10 @@ func (s *ScannerGV) Line(b fixed.Point26_6) {
 // Draw renders the accumulated scan to the desination
 func (s *ScannerGV) Draw() {
 	if len(s.path) == 0 {
+		return
+	}
+	if s.evenOdd {
+		s.drawEvenOdd()
 		return
 	}
 
