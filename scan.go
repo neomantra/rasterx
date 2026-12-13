@@ -141,6 +141,10 @@ func (s *ScannerGV) Line(b fixed.Point26_6) {
 	s.path = append(s.path, pathOp{p: b})
 }
 
+// floatThreshold is the largest side for which the vector rasterizer uses
+// fixed point arithmetic.
+const floatThreshold = 512
+
 // Draw renders the accumulated scan to the desination
 func (s *ScannerGV) Draw() {
 	if len(s.path) == 0 {
@@ -152,13 +156,32 @@ func (s *ScannerGV) Draw() {
 	// the path extent and translated by the extent's min corner. Drawing the
 	// whole destination bounds instead would be correct but costs a full
 	// canvas blit for every shape.
+	//
+	// Path coordinates are relative to the destination's min corner, which
+	// need not be the origin, so r is kept in path space and only moved to
+	// destination space for the blit.
+	b := s.Dest.Bounds()
 	r := image.Rect(int(s.minX>>6), int(s.minY>>6), int(s.maxX>>6)+1, int(s.maxY>>6)+1)
-	r = r.Intersect(s.Dest.Bounds())
+	r = r.Intersect(image.Rect(0, 0, b.Dx(), b.Dy()))
 	if r.Empty() {
 		return
 	}
 
-	s.r.Reset(r.Dx(), r.Dy())
+	// The vector rasterizer uses fixed point arithmetic up to 512 pixels a
+	// side and floating point above that. Its fixed point arithmetic places
+	// long edges, and edges that leave the rasterizer, noticeably less
+	// accurately. A destination larger than 512 pixels was always rasterized
+	// in floating point before the draw was cropped to the path extent, so
+	// keep it that way by padding the cheaper side of a small extent.
+	w, h := r.Dx(), r.Dy()
+	if (b.Dx() > floatThreshold || b.Dy() > floatThreshold) && w <= floatThreshold && h <= floatThreshold {
+		if h <= w {
+			w = floatThreshold + 1
+		} else {
+			h = floatThreshold + 1
+		}
+	}
+	s.r.Reset(w, h)
 	ox, oy := float32(r.Min.X), float32(r.Min.Y)
 	for _, op := range s.path {
 		x, y := float32(op.p.X)/64-ox, float32(op.p.Y)/64-oy
@@ -169,8 +192,8 @@ func (s *ScannerGV) Draw() {
 		}
 	}
 	// The source point is advanced by the target origin so that the source
-	// image is still sampled in absolute coordinates.
-	s.r.Draw(s.Dest, r, s.Source, s.Offset.Add(r.Min))
+	// image is still sampled in path coordinates.
+	s.r.Draw(s.Dest, r.Add(b.Min), s.Source, s.Offset.Add(r.Min))
 }
 
 // Clear cancels any previous accumulated scans
